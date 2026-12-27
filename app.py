@@ -1,0 +1,898 @@
+import random
+import string
+from flask import Flask, jsonify, render_template_string, request
+
+app = Flask(__name__)
+
+rooms = {}
+ROLES_ORDER = ['X', 'O', 'V']
+
+
+def generate_room_code():
+  while True:
+    code = ''.join(random.choices(string.ascii_uppercase + string.digits, k=4))
+    if code not in rooms:
+      return code
+
+
+HTML_TEMPLATE = """
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>لعبة XOV (4×4) أونلاين</title>
+    <style>
+        * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100vw;
+            height: 100dvh;
+            overflow: hidden;
+            background-color: #0d1117;
+            color: #ffffff;
+            transition: background-color 0.35s ease;
+        }
+        /* ألوان الشاشة حسب الدور */
+        body.my-turn-bg { background-color: #ea580c; }  /* برتقالي لما يكون دورك */
+        body.opp-turn-bg { background-color: #1d4ed8; } /* أزرق لما يكون دور غيرك */
+
+        .app-container {
+            display: flex;
+            flex-direction: column;
+            width: 100%;
+            height: 100%;
+            padding: 12px;
+            background-color: rgba(13, 17, 23, 0.82);
+            backdrop-filter: blur(6px);
+        }
+
+        /* القائمة الرئيسية */
+        #menu-screen {
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            height: 100%;
+            width: 100%;
+            max-width: 420px;
+            margin: 0 auto;
+            text-align: center;
+        }
+        h1 { color: #38bdf8; margin: 0 0 8px 0; font-size: 28px; }
+        button {
+            background-color: #38bdf8;
+            color: #000000;
+            border: none;
+            padding: 13px 18px;
+            border-radius: 10px;
+            font-size: 16px;
+            font-weight: bold;
+            cursor: pointer;
+            width: 100%;
+            margin-top: 10px;
+            transition: 0.2s;
+        }
+        button:hover { background-color: #0ea5e9; }
+        button.secondary {
+            background-color: #21262d;
+            color: #ffffff;
+            border: 1px solid #30363d;
+        }
+        button.danger { background-color: #ef4444; color: #ffffff; }
+        button.accept { background-color: #10b981; color: #000000; }
+        input {
+            width: 100%;
+            padding: 12px;
+            border-radius: 10px;
+            border: 1px solid #30363d;
+            background-color: #0d1117;
+            color: #ffffff;
+            font-size: 18px;
+            text-align: center;
+            text-transform: uppercase;
+            margin-top: 10px;
+            letter-spacing: 3px;
+        }
+
+        /* شاشة اللعب (مالية الشاشة) */
+        #game-screen {
+            display: flex;
+            flex-direction: column;
+            height: 100%;
+            width: 100%;
+            max-width: 600px;
+            margin: 0 auto;
+            gap: 8px;
+        }
+        .top-bar {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 8px;
+        }
+        .room-badge {
+            background: rgba(56, 189, 248, 0.15);
+            color: #38bdf8;
+            padding: 6px 12px;
+            border-radius: 20px;
+            font-size: 13px;
+            font-weight: bold;
+            white-space: nowrap;
+        }
+        .room-badge.spec {
+            background: rgba(255, 255, 255, 0.12);
+            color: #e6edf3;
+            border: 1px solid #30363d;
+        }
+        .top-actions {
+            display: flex;
+            gap: 6px;
+        }
+        .top-actions button {
+            margin-top: 0;
+            padding: 6px 12px;
+            font-size: 13px;
+            width: auto;
+        }
+
+        .scoreboard {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 6px;
+            background-color: rgba(13, 17, 23, 0.9);
+            padding: 8px;
+            border-radius: 12px;
+            border: 1px solid #30363d;
+            text-align: center;
+        }
+        .score-box { display: flex; flex-direction: column; gap: 2px; }
+        .score-label { font-size: 12px; color: #9ca3af; }
+        .score-val { font-size: 20px; font-weight: bold; }
+        .x-color { color: #38bdf8; }  /* أزرق */
+        .o-color { color: #ffffff; }  /* أبيض */
+        .v-color { color: #10b981; }  /* أخضر */
+
+        .status {
+            font-size: 15px;
+            font-weight: bold;
+            padding: 7px;
+            border-radius: 8px;
+            background-color: #21262d;
+            text-align: center;
+        }
+
+        .reset-prompt {
+            background-color: #1c2128;
+            border: 1px solid #f97316;
+            border-radius: 10px;
+            padding: 8px 12px;
+            text-align: center;
+        }
+        .reset-prompt p { margin: 0 0 6px 0; font-size: 13px; font-weight: bold; }
+        .reset-prompt-btns { display: flex; gap: 8px; }
+        .reset-prompt-btns button { margin-top: 0; padding: 6px; font-size: 13px; }
+
+        /* شبكة 4 × 4 كلاسيكية تأخذ أكبر مساحة متاحة */
+        .board-wrap {
+            flex: 1;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            min-height: 0;
+        }
+        .board {
+            display: grid;
+            grid-template-columns: repeat(4, 1fr);
+            grid-template-rows: repeat(4, 1fr);
+            direction: ltr;
+            height: 100%;
+            max-height: 100%;
+            aspect-ratio: 1 / 1;
+            max-width: 100%;
+        }
+        .cell {
+            background: transparent;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            user-select: none;
+            transition: background-color 0.2s;
+            border-right: 3px solid rgba(255,255,255,0.28);
+            border-bottom: 3px solid rgba(255,255,255,0.28);
+        }
+        /* إزالة الخطوط الخارجية لشبكة 4 × 4 */
+        .cell:nth-child(4n) { border-right: none; }
+        .cell:nth-child(n+13) { border-bottom: none; }
+
+        .cell:hover:not(.readonly) { background-color: rgba(255, 255, 255, 0.06); }
+        .cell.readonly { cursor: default; }
+        .cell.win {
+            background-color: rgba(16, 185, 129, 0.25);
+            border-radius: 8px;
+        }
+        .cell svg {
+            width: 62%;
+            height: 62%;
+            animation: popIn 0.16s ease-out;
+        }
+        @keyframes popIn {
+            0% { transform: scale(0.4); opacity: 0; }
+            100% { transform: scale(1); opacity: 1; }
+        }
+
+        /* الشات المدمج أسفل الشاشة */
+        .chat-section {
+            border-top: 1px solid #30363d;
+            padding-top: 6px;
+            display: flex;
+            flex-direction: column;
+            height: 135px;
+            flex-shrink: 0;
+        }
+        .chat-title {
+            font-size: 12px;
+            color: #9ca3af;
+            margin-bottom: 4px;
+            display: flex;
+            justify-content: space-between;
+        }
+        .chat-box {
+            background-color: #0d1117;
+            border: 1px solid #30363d;
+            border-radius: 10px;
+            flex: 1;
+            overflow-y: auto;
+            padding: 6px 8px;
+            display: flex;
+            flex-direction: column;
+            gap: 5px;
+            margin-bottom: 6px;
+        }
+        .msg {
+            padding: 4px 8px;
+            border-radius: 8px;
+            font-size: 13px;
+            max-width: 85%;
+            word-wrap: break-word;
+            line-height: 1.3;
+        }
+        .msg.me { background-color: #38bdf8; color: #000000; align-self: flex-start; font-weight: 500; }
+        .msg.other { background-color: #21262d; color: #ffffff; align-self: flex-end; border: 1px solid #30363d; }
+        .msg.spec-msg { background-color: #1c2128; color: #9ca3af; align-self: flex-end; border: 1px dashed #30363d; }
+
+        .chat-input-row { display: flex; gap: 6px; }
+        .chat-input-row input {
+            margin-top: 0;
+            font-size: 13px;
+            text-align: right;
+            text-transform: none;
+            letter-spacing: 0;
+            padding: 8px 10px;
+            flex: 1;
+        }
+        .chat-input-row button {
+            margin-top: 0;
+            width: auto;
+            padding: 8px 14px;
+            font-size: 13px;
+        }
+
+        .hidden { display: none !important; }
+        .error { color: #ef4444; font-size: 14px; margin-top: 8px; }
+    </style>
+</head>
+<body>
+
+<div class="app-container">
+    <!-- القائمة الرئيسية -->
+    <div id="menu-screen">
+        <h1>لعبة XOV (4 × 4)</h1>
+        <p style="color:#9ca3af; font-size:14px; margin-bottom:18px;">3 لاعبين أونلاين: X (أزرق) • O (أبيض) • V (أخضر)</p>
+        <button onclick="startLocalGame()">لعب 3 أنفار (نفس الجهاز)</button>
+        <button onclick="createRoom()">إنشاء غرفة أونلاين</button>
+        <div style="width:100%; margin: 16px 0; border-top: 1px solid #30363d;"></div>
+        <input type="text" id="room-code-input" maxlength="4" placeholder="رمز الغرفة (مثال: A4F2)">
+        <button class="secondary" onclick="joinRoom()">دخول إلى غرفة / مشاهدة</button>
+        <div id="menu-error" class="error"></div>
+    </div>
+
+    <!-- شاشة اللعب -->
+    <div id="game-screen" class="hidden">
+        <div class="top-bar">
+            <div id="room-info" class="room-badge hidden"></div>
+            <div class="top-actions">
+                <button id="reset-btn" onclick="requestReset()">جولة جديدة</button>
+                <button class="secondary" onclick="backToMenu()">خروج</button>
+            </div>
+        </div>
+
+        <div class="scoreboard">
+            <div class="score-box">
+                <span class="score-label" id="label-x">اللاعب X</span>
+                <span class="score-val x-color" id="score-x">0</span>
+            </div>
+            <div class="score-box">
+                <span class="score-label" id="label-o">اللاعب O</span>
+                <span class="score-val o-color" id="score-o">0</span>
+            </div>
+            <div class="score-box">
+                <span class="score-label" id="label-v">اللاعب V</span>
+                <span class="score-val v-color" id="score-v">0</span>
+            </div>
+        </div>
+
+        <div id="reset-prompt" class="reset-prompt hidden">
+            <p>أحد اللاعبين يطلب بدء جولة جديدة، موافق؟</p>
+            <div class="reset-prompt-btns">
+                <button class="accept" onclick="respondReset(true)">موافق ✅</button>
+                <button class="danger" onclick="respondReset(false)">رفض ❌</button>
+            </div>
+        </div>
+
+        <div id="status-text" class="status">جاري التحميل...</div>
+
+        <div class="board-wrap">
+            <div class="board" id="board"></div>
+        </div>
+
+        <!-- الشات -->
+        <div id="chat-section" class="chat-section hidden">
+            <div class="chat-title">
+                <span>💬 الدردشة</span>
+                <span id="spectator-count">المشاهدون: 0</span>
+            </div>
+            <div class="chat-box" id="chat-box"></div>
+            <div class="chat-input-row">
+                <input type="text" id="chat-input" placeholder="اكتب رسالة..." onkeypress="if(event.key==='Enter') sendMessage()">
+                <button onclick="sendMessage()">إرسال</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+    const ROLES = ['X', 'O', 'V'];
+    const ROLE_COLORS = {
+        'X': '#38bdf8', // أزرق
+        'O': '#ffffff', // أبيض
+        'V': '#10b981'  // أخضر
+    };
+
+    function getSvgSymbol(symbol) {
+        const color = ROLE_COLORS[symbol];
+        if (symbol === 'X') {
+            return `<svg viewBox="0 0 100 100" fill="none" stroke="${color}" stroke-width="12" stroke-linecap="round">
+                <line x1="20" y1="20" x2="80" y2="80" />
+                <line x1="80" y1="20" x2="20" y2="80" />
+            </svg>`;
+        } else if (symbol === 'O') {
+            return `<svg viewBox="0 0 100 100" fill="none" stroke="${color}" stroke-width="12">
+                <circle cx="50" cy="50" r="32" />
+            </svg>`;
+        } else if (symbol === 'V') {
+            return `<svg viewBox="0 0 100 100" fill="none" stroke="${color}" stroke-width="12" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="18,22 50,82 82,22" />
+            </svg>`;
+        }
+        return '';
+    }
+
+    // توليد كل خطوط الفوز (3 متتالية) لشبكة 4 × 4
+    function buildWinLines4x4() {
+        const lines = [];
+        for (let r = 0; r < 4; r++) {
+            for (let c = 0; c < 4; c++) {
+                // أفقي
+                if (c + 2 < 4) lines.push([r*4+c, r*4+c+1, r*4+c+2]);
+                // رأسي
+                if (r + 2 < 4) lines.push([r*4+c, (r+1)*4+c, (r+2)*4+c]);
+                // قطري ↘
+                if (r + 2 < 4 && c + 2 < 4) lines.push([r*4+c, (r+1)*4+c+1, (r+2)*4+c+2]);
+                // قطري ↙
+                if (r + 2 < 4 && c - 2 >= 0) lines.push([r*4+c, (r+1)*4+c-1, (r+2)*4+c-2]);
+            }
+        }
+        return lines;
+    }
+    const winLines = buildWinLines4x4();
+
+    let mode = null;
+    let roomCode = null;
+    let myRole = null; // 'X', 'O', 'V', 'spectator', 'local'
+    let mySenderId = Math.random().toString(36).substring(2, 8);
+    let pollInterval = null;
+    let lastSeq = 0;
+    let lastMsgId = 0;
+    let playerCount = 1;
+    let waitingResetApproval = false;
+
+    let board = Array(16).fill('');
+    let turn = 'X';
+    let scores = { X: 0, O: 0, V: 0 };
+    let winner = null;
+    let winLine = [];
+
+    function nextTurnOf(current) {
+        const idx = ROLES.indexOf(current);
+        return ROLES[(idx + 1) % ROLES.length];
+    }
+
+    function randomStarter() {
+        return ROLES[Math.floor(Math.random() * ROLES.length)];
+    }
+
+    function showScreen(screenId) {
+        document.getElementById('menu-screen').classList.add('hidden');
+        document.getElementById('game-screen').classList.add('hidden');
+        document.getElementById(screenId).classList.remove('hidden');
+    }
+
+    function clearTurnBg() {
+        document.body.classList.remove('my-turn-bg', 'opp-turn-bg');
+    }
+
+    function backToMenu() {
+        if (pollInterval) clearInterval(pollInterval);
+        clearTurnBg();
+        mode = null;
+        roomCode = null;
+        myRole = null;
+        lastSeq = 0;
+        lastMsgId = 0;
+        playerCount = 1;
+        waitingResetApproval = false;
+        document.getElementById('reset-prompt').classList.add('hidden');
+        document.getElementById('chat-box').innerHTML = '';
+        document.getElementById('menu-error').innerText = '';
+        document.getElementById('reset-btn').classList.remove('hidden');
+        showScreen('menu-screen');
+    }
+
+    function initGameState(startingTurn) {
+        board = Array(16).fill('');
+        turn = startingTurn || randomStarter();
+        winner = null;
+        winLine = [];
+        waitingResetApproval = false;
+        document.getElementById('reset-prompt').classList.add('hidden');
+        renderBoard();
+        updateUI();
+    }
+
+    function applyMoveLocally(index, symbol) {
+        if (board[index] !== '' || winner) return false;
+        board[index] = symbol;
+
+        for (let line of winLines) {
+            const [a, b, c] = line;
+            if (board[a] && board[a] === board[b] && board[a] === board[c]) {
+                winner = symbol;
+                winLine = line;
+                scores[symbol]++;
+                break;
+            }
+        }
+        if (!winner && !board.includes('')) {
+            winner = 'draw';
+        }
+        if (!winner) {
+            turn = nextTurnOf(symbol);
+        }
+        renderBoard();
+        updateUI();
+        return true;
+    }
+
+    function updateUI() {
+        document.getElementById('score-x').innerText = scores.X;
+        document.getElementById('score-o').innerText = scores.O;
+        document.getElementById('score-v').innerText = scores.V;
+
+        document.getElementById('label-x').innerText = (myRole === 'X') ? 'أنت (X)' : 'اللاعب X';
+        document.getElementById('label-o').innerText = (myRole === 'O') ? 'أنت (O)' : 'اللاعب O';
+        document.getElementById('label-v').innerText = (myRole === 'V') ? 'أنت (V)' : 'اللاعب V';
+
+        const status = document.getElementById('status-text');
+        const ready = (mode === 'local') || (playerCount >= 3);
+
+        // ألوان الشاشة: برتقالي في دورك، أزرق في دور غيرك
+        clearTurnBg();
+        if (mode === 'online' && ROLES.includes(myRole) && ready && !winner) {
+            if (turn === myRole) document.body.classList.add('my-turn-bg');
+            else document.body.classList.add('opp-turn-bg');
+        }
+
+        if (waitingResetApproval) {
+            status.innerText = 'بانتظار موافقة اللاعبين على جولة جديدة...';
+            return;
+        }
+
+        if (mode === 'online' && playerCount < 3) {
+            status.innerText = `بانتظار اكتمال 3 لاعبين (${playerCount}/3) — الرمز: ${roomCode}`;
+        } else if (winner === 'draw') {
+            status.innerText = 'تعادل!';
+        } else if (winner) {
+            if (mode === 'local' || myRole === 'spectator') {
+                status.innerText = `فاز اللاعب ${winner}! 🎉`;
+            } else {
+                status.innerText = winner === myRole ? 'أنت فزت! 🎉' : `فاز اللاعب ${winner}`;
+            }
+        } else {
+            if (mode === 'local' || myRole === 'spectator') {
+                status.innerText = `دور اللاعب ${turn}`;
+            } else {
+                status.innerText = turn === myRole ? 'دورك الآن! (برتقالي)' : `دور اللاعب ${turn}... (أزرق)`;
+            }
+        }
+    }
+
+    function renderBoard() {
+        const boardEl = document.getElementById('board');
+        boardEl.innerHTML = '';
+        board.forEach((cell, idx) => {
+            const div = document.createElement('div');
+            div.className = 'cell';
+            if (myRole === 'spectator') div.classList.add('readonly');
+            if (winLine.includes(idx)) div.classList.add('win');
+            if (cell) div.innerHTML = getSvgSymbol(cell);
+            div.onclick = () => onCellClick(idx);
+            boardEl.appendChild(div);
+        });
+    }
+
+    function onCellClick(idx) {
+        if (winner || board[idx] !== '') return;
+
+        if (mode === 'local') {
+            applyMoveLocally(idx, turn);
+        } else if (mode === 'online') {
+            if (!ROLES.includes(myRole)) return;
+            if (playerCount < 3 || turn !== myRole) return;
+            applyMoveLocally(idx, myRole);
+            fetch('/api/send_action', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    code: roomCode,
+                    type: 'move',
+                    index: idx,
+                    symbol: myRole,
+                    sender_id: mySenderId
+                })
+            });
+        }
+    }
+
+    function isGameInProgress() {
+        return !winner && board.some(c => c !== '');
+    }
+
+    function requestReset() {
+        if (mode === 'local') {
+            initGameState(randomStarter());
+            return;
+        }
+        if (myRole === 'spectator') return;
+
+        if (!isGameInProgress()) {
+            const nextStarter = randomStarter();
+            initGameState(nextStarter);
+            fetch('/api/send_action', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    code: roomCode,
+                    type: 'reset_now',
+                    starting_turn: nextStarter,
+                    sender_id: mySenderId
+                })
+            });
+        } else {
+            waitingResetApproval = true;
+            updateUI();
+            fetch('/api/send_action', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    code: roomCode,
+                    type: 'reset_request',
+                    sender_id: mySenderId
+                })
+            });
+        }
+    }
+
+    function respondReset(accepted) {
+        document.getElementById('reset-prompt').classList.add('hidden');
+        if (accepted) {
+            const nextStarter = randomStarter();
+            initGameState(nextStarter);
+            fetch('/api/send_action', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    code: roomCode,
+                    type: 'reset_now',
+                    starting_turn: nextStarter,
+                    sender_id: mySenderId
+                })
+            });
+        } else {
+            fetch('/api/send_action', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    code: roomCode,
+                    type: 'reset_reject',
+                    sender_id: mySenderId
+                })
+            });
+        }
+    }
+
+    function appendMessage(label, text, senderId, role) {
+        const chatBox = document.getElementById('chat-box');
+        const div = document.createElement('div');
+        if (senderId === mySenderId) div.className = 'msg me';
+        else if (role === 'spectator') div.className = 'msg spec-msg';
+        else div.className = 'msg other';
+        div.innerText = `${label}: ${text}`;
+        chatBox.appendChild(div);
+        chatBox.scrollTop = chatBox.scrollHeight;
+    }
+
+    async function sendMessage() {
+        const input = document.getElementById('chat-input');
+        const text = input.value.trim();
+        if (!text || mode !== 'online') return;
+        input.value = '';
+
+        const label = myRole === 'spectator' ? 'مشاهد' : myRole;
+        appendMessage(label, text, mySenderId, myRole);
+
+        await fetch('/api/send_chat', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                code: roomCode,
+                role: myRole,
+                label: label,
+                sender_id: mySenderId,
+                text: text
+            })
+        });
+    }
+
+    function startLocalGame() {
+        mode = 'local';
+        myRole = 'local';
+        scores = { X: 0, O: 0, V: 0 };
+        document.getElementById('room-info').classList.add('hidden');
+        document.getElementById('chat-section').classList.add('hidden');
+        document.getElementById('reset-btn').classList.remove('hidden');
+        showScreen('game-screen');
+        initGameState(randomStarter());
+    }
+
+    async function createRoom() {
+        document.getElementById('menu-error').innerText = '';
+        const res = await fetch('/api/create_room', { method: 'POST' });
+        const data = await res.json();
+        mode = 'online';
+        roomCode = data.code;
+        myRole = 'X';
+        playerCount = 1;
+        lastSeq = 0;
+        lastMsgId = 0;
+        scores = { X: 0, O: 0, V: 0 };
+        setupOnlineUI(data.starting_turn);
+    }
+
+    async function joinRoom() {
+        const code = document.getElementById('room-code-input').value.trim().toUpperCase();
+        if (!code) {
+            document.getElementById('menu-error').innerText = 'اكتب رمز الغرفة أولاً';
+            return;
+        }
+        const res = await fetch('/api/join_room', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ code })
+        });
+        const data = await res.json();
+        if (!data.success) {
+            document.getElementById('menu-error').innerText = data.message;
+            return;
+        }
+        mode = 'online';
+        roomCode = code;
+        myRole = data.role;
+        playerCount = data.players;
+        lastSeq = 0;
+        lastMsgId = 0;
+        scores = { X: 0, O: 0, V: 0 };
+        setupOnlineUI(data.starting_turn);
+    }
+
+    function setupOnlineUI(startingTurn) {
+        const badge = document.getElementById('room-info');
+        if (myRole === 'spectator') {
+            badge.innerText = `غرفة: ${roomCode} | مشاهد 👁️`;
+            badge.classList.add('spec');
+            document.getElementById('reset-btn').classList.add('hidden');
+        } else {
+            badge.innerText = `غرفة: ${roomCode} | أنت: ${myRole}`;
+            badge.classList.remove('spec');
+            document.getElementById('reset-btn').classList.remove('hidden');
+        }
+        badge.classList.remove('hidden');
+        document.getElementById('chat-box').innerHTML = '';
+        document.getElementById('chat-section').classList.remove('hidden');
+        showScreen('game-screen');
+        initGameState(startingTurn);
+        checkIncomingAction();
+        pollInterval = setInterval(checkIncomingAction, 700);
+    }
+
+    async function checkIncomingAction() {
+        if (!roomCode) return;
+        const res = await fetch(`/api/poll/${roomCode}?last_seq=${lastSeq}&last_msg_id=${lastMsgId}`);
+        if (!res.ok) return;
+        const data = await res.json();
+
+        document.getElementById('spectator-count').innerText = `المشاهدون: ${data.spectators}`;
+
+        if (data.players !== playerCount) {
+            playerCount = data.players;
+            updateUI();
+        }
+
+        if (data.new_actions && data.new_actions.length > 0) {
+            data.new_actions.forEach(act => {
+                if (act.seq > lastSeq) lastSeq = act.seq;
+                if (act.sender_id !== mySenderId) {
+                    if (act.type === 'move') {
+                        applyMoveLocally(act.index, act.symbol);
+                    } else if (act.type === 'reset_now') {
+                        initGameState(act.starting_turn);
+                    } else if (act.type === 'reset_request' && ROLES.includes(myRole)) {
+                        document.getElementById('reset-prompt').classList.remove('hidden');
+                    } else if (act.type === 'reset_reject') {
+                        waitingResetApproval = false;
+                        updateUI();
+                    }
+                }
+            });
+        }
+
+        if (data.new_messages && data.new_messages.length > 0) {
+            data.new_messages.forEach(msg => {
+                if (msg.id > lastMsgId) lastMsgId = msg.id;
+                if (msg.sender_id !== mySenderId) {
+                    appendMessage(msg.label, msg.text, msg.sender_id, msg.role);
+                }
+            });
+        }
+    }
+</script>
+
+</body>
+</html>
+"""
+
+
+@app.route('/')
+def index():
+  return render_template_string(HTML_TEMPLATE)
+
+
+@app.route('/api/create_room', methods=['POST'])
+def create_room():
+  code = generate_room_code()
+  starting_turn = random.choice(ROLES_ORDER)
+  rooms[code] = {
+      'players': 1,
+      'spectators': 0,
+      'starting_turn': starting_turn,
+      'seq': 0,
+      'actions': [],
+      'messages': [],
+      'next_msg_id': 1,
+  }
+  return jsonify({'code': code, 'starting_turn': starting_turn})
+
+
+@app.route('/api/join_room', methods=['POST'])
+def join_room():
+  data = request.get_json()
+  code = data.get('code', '').upper()
+  room = rooms.get(code)
+  if not room:
+    return jsonify({'success': False, 'message': 'الغرفة غير موجودة!'})
+
+  if room['players'] < 3:
+    role = ROLES_ORDER[room['players']]  # الثاني O، الثالث V
+    room['players'] += 1
+    return jsonify({
+        'success': True,
+        'role': role,
+        'players': room['players'],
+        'starting_turn': room['starting_turn'],
+    })
+  else:
+    room['spectators'] += 1
+    return jsonify({
+        'success': True,
+        'role': 'spectator',
+        'players': room['players'],
+        'starting_turn': room['starting_turn'],
+    })
+
+
+@app.route('/api/send_action', methods=['POST'])
+def send_action():
+  data = request.get_json()
+  code = data.get('code', '').upper()
+  room = rooms.get(code)
+  if not room:
+    return jsonify({'ok': False})
+
+  room['seq'] += 1
+  room['actions'].append({
+      'seq': room['seq'],
+      'type': data.get('type'),
+      'index': data.get('index'),
+      'symbol': data.get('symbol'),
+      'starting_turn': data.get('starting_turn'),
+      'sender_id': data.get('sender_id'),
+  })
+  return jsonify({'ok': True, 'seq': room['seq']})
+
+
+@app.route('/api/send_chat', methods=['POST'])
+def send_chat():
+  data = request.get_json()
+  code = data.get('code', '').upper()
+  room = rooms.get(code)
+  if not room:
+    return jsonify({'ok': False})
+
+  text = data.get('text', '').strip()
+  if text:
+    msg_id = room['next_msg_id']
+    room['next_msg_id'] += 1
+    room['messages'].append({
+        'id': msg_id,
+        'role': data.get('role', 'spectator'),
+        'label': data.get('label', 'مشاهد'),
+        'sender_id': data.get('sender_id', ''),
+        'text': text,
+    })
+    if len(room['messages']) > 50:
+      room['messages'] = room['messages'][-50:]
+
+  return jsonify({'ok': True})
+
+
+@app.route('/api/poll/<code>')
+def poll(code):
+  room = rooms.get(code.upper())
+  if not room:
+    return jsonify({'error': 'not found'}), 404
+
+  client_seq = int(request.args.get('last_seq', 0))
+  client_msg_id = int(request.args.get('last_msg_id', 0))
+
+  return jsonify({
+      'players': room['players'],
+      'spectators': room['spectators'],
+      'new_actions': [a for a in room['actions'] if a['seq'] > client_seq],
+      'new_messages': [m for m in room['messages'] if m['id'] > client_msg_id],
+  })
+
+
+if __name__ == '__main__':
+  app.run(host='0.0.0.0', port=5000, debug=True)
